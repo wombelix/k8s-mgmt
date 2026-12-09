@@ -10,14 +10,14 @@ namespace: pod-identity-webhook
 resources:
   - namespace.yaml
   - issuer.yaml
-  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.19/deploy/auth.yaml
-  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.19/deploy/deployment-base.yaml
-  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.19/deploy/mutatingwebhook.yaml
-  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.19/deploy/service.yaml
+  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.20/deploy/auth.yaml
+  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.20/deploy/deployment-base.yaml
+  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.20/deploy/mutatingwebhook.yaml
+  - https://raw.githubusercontent.com/aws/amazon-eks-pod-identity-webhook/v0.6.20/deploy/service.yaml
 images:
   - name: IMAGE
     newName: public.ecr.aws/eks/amazon-eks-pod-identity-webhook
-    newTag: v0.6.19
+    newTag: v0.6.20
 patches:
   # Pods without their own AWS_REGION get eu-central-1
   - target:
