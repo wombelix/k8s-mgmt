@@ -26,6 +26,11 @@
   ],
   packageRules: [
     {
+      // One pull request for all hook updates, they edit one file
+      matchManagers: ['pre-commit'],
+      groupName: 'pre-commit hooks',
+    },
+    {
       matchUpdateTypes: ['minor', 'patch', 'digest'],
       automerge: true,
     },
