@@ -1471,91 +1471,386 @@ Notes:
 
 ## Open checks
 
-None of these commands was run. If a command fails on its syntax, check
-it with `--help`.
+No check was run in a live system. Each check below has all it needs to
+be run later without other notes.
 
-C1, rules on `main`, for H2. Expected today: empty lists.
+### Before you start
+
+Tools, on the workstation:
+
+| Tool | Needed for | Note |
+| --- | --- | --- |
+| `gh`, logged in as `wombelix` | C1, C2, C14 | syntax from <https://cli.github.com/manual/gh_api>, not run |
+| `aws` with an SSO admin session in `992382418145` | C5, C6 | syntax from <https://docs.aws.amazon.com/cli/latest/reference/>, not run |
+| `hcloud` with a token of the project | C3 | syntax from <https://github.com/hetznercloud/cli>, not run |
+| `kubectl` with `~/.kube/lab.wombacher.dev.yaml` | C7 to C13, C15 | `kubectl` v1.37.4 was at hand, the flags were checked with `--help` |
+| `cosign` | C11 | syntax from <https://docs.sigstore.dev/cosign/verifying/verify/>, not run |
+| `nc`, `nmap`, `jq` | C3, C5 | none |
+| SSH as `wombelix` to the node | C4, C9 | none |
+
+If a command fails on its syntax, check it with `--help`.
+
+Order with the fewest changes of context:
+
+1. Workstation, no cluster: C1, C14, C2, C3, C5, C6, C11.
+2. Node: C4.
+3. Cluster, read only: C8, C13, C15.
+4. Cluster, with test objects: C7, C9, C10, C12.
+
+All test objects use namespaces that start with `review-`. One command
+removes what a broken run left behind:
+
+```bash
+kubectl get namespace -o name | grep '^namespace/review-' | xargs -r kubectl delete
+```
+
+For the cluster checks:
+
+```bash
+export KUBECONFIG=~/.kube/lab.wombacher.dev.yaml
+```
+
+### Overview
+
+Write the date into the last column when a check is done.
+
+| Check | For | Runs on | Changes state | Done |
+| --- | --- | --- | --- | --- |
+| C1 | H2 | workstation | no | |
+| C2 | H1, H2 | GitHub, side branch | temporary branch | |
+| C3 | M7, M1, M6 | workstation, outside host | no | |
+| C4 | L1, M4, M7 | node | no | |
+| C5 | M3 | workstation | no | |
+| C6 | M3, M4 | workstation | no | |
+| C7 | M1 | cluster | temporary namespace | |
+| C8 | M1 | cluster | no | |
+| C9 | M2 | cluster and node | no | |
+| C10 | L4 | cluster | temporary namespace | |
+| C11 | M5 | workstation | no | |
+| C12 | M6 | cluster | two temporary namespaces | |
+| C13 | ADR-0025 | cluster | no | |
+| C14 | H2 | workstation | no | partly, 2026-12-19 |
+| C15 | M5, M10 | cluster | no | |
+
+### C1 Rules on main
+
+For: H2 step 1. The result says if `main` has any protection today.
+
+Run on: workstation, `gh`.
 
 ```bash
 gh api repos/wombelix/k8s-mgmt/rulesets
 gh api repos/wombelix/k8s-mgmt/branches/main/protection
-gh api repos/wombelix/k8s-mgmt/environments
+gh api repos/wombelix/k8s-mgmt/environments --jq '.environments[].name'
+gh api repos/wombelix/k8s-mgmt --jq '{allow_auto_merge, delete_branch_on_merge}'
 ```
 
-C2, OIDC claims, for H1 and H2. Read the `sub` template of the repo.
-For the real claims, add a temporary step to both workflows that
-prints the decoded token payload, then remove it. Look for `sub` and
-`job_workflow_ref` of the `configure` job and of the mirror job.
+Expected today: `[]` for the rulesets, an error "Branch not protected"
+(HTTP 404) for the protection, no environment.
+
+Expected after the fix: one ruleset that targets `main`. The second
+command still returns 404, rulesets are not listed there. After H2
+step 4 the third command shows the environment.
+
+If the result differs: if a ruleset exists, read its rules with
+`gh api repos/wombelix/k8s-mgmt/rulesets/<id>` and compare them with H2
+step 1. `allow_auto_merge: true` together with no required check
+confirms the warning of the Renovate docs in H2.
+
+Repeat the first two commands for `build-helper-scripts`, `params2env`
+and `domain-mgmt`.
+
+Result:
+
+### C2 OIDC claims
+
+For: H1 step 5 and H2 step 4. The result gives the exact strings for
+the trust policy: the `sub` format of this repo and the value of
+`job_workflow_ref`.
+
+Run on: GitHub, with a temporary workflow on a side branch. A push to a
+side branch does not start the Ansible workflow or the mirror workflow,
+both run on `main` only. The side branch cannot assume the role, its
+`sub` has another ref.
+
+First the `sub` template. Expected: 404 or `use_default: true`.
 
 ```bash
 gh api repos/wombelix/k8s-mgmt/actions/oidc/customization/sub
 ```
 
-C3, firewall, for M7. Expected: one firewall that is applied to the VM,
-with inbound rules for TCP 22, 80, 443, 6443 and ICMP only.
+Then create the branch `review-oidc` with this file as
+`.github/workflows/review-oidc.yml`, and push the branch. The step
+prints claims only, never the token. The claims are not secret, the
+log of a public repo is public.
+
+```yaml
+name: Review OIDC claims
+
+on:
+  push:
+    branches: [review-oidc]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  claims:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Print claims
+        shell: bash
+        run: |
+          RESPONSE="$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com")"
+          PAYLOAD="$(echo "$RESPONSE" | jq -r .value | cut -d. -f2 | tr '_-' '/+')"
+          # base64 wants padding, the token has none
+          while [ $(( ${#PAYLOAD} % 4 )) -ne 0 ]
+          do
+            PAYLOAD="${PAYLOAD}="
+          done
+          echo "$PAYLOAD" | base64 -d | jq '{sub, aud, ref, repository, repository_id, repository_owner_id, workflow_ref, job_workflow_ref}'
+```
+
+```bash
+git switch -c review-oidc
+git add .github/workflows/review-oidc.yml
+git commit -s -m "ci: print OIDC claims for the review"
+git push origin review-oidc
+gh run list --workflow review-oidc.yml --limit 1
+gh run view --log <run id> | grep -A 10 '"sub"'
+```
+
+Expected: `sub` in one of these two forms, with `review-oidc` as
+branch. The repo was created after 2026-07-15 if the second form shows.
+
+```text
+repo:wombelix/k8s-mgmt:ref:refs/heads/review-oidc
+repo:wombelix@16312366/k8s-mgmt@<repo id>:ref:refs/heads/review-oidc
+```
+
+Expected for `job_workflow_ref`: unknown for a job that is not a
+reusable workflow. If it holds
+`wombelix/k8s-mgmt/.github/workflows/review-oidc.yml@refs/heads/review-oidc`,
+the condition of H1 step 5 works for the Ansible role with
+`ansible.yml@refs/heads/main`. If it is empty, use the claim that holds
+the workflow file in the output. Check first that IAM offers it as
+condition key, the list in H1 names `job_workflow_ref` and `workflow`.
+
+For the mirror job the docs give
+`wombelix/build-helper-scripts/.github/workflows/mirror.yml@refs/heads/main`.
+To confirm, add the same step to the reusable workflow in a side branch
+of `build-helper-scripts` and call it from `review-oidc.yml` with
+`uses: wombelix/build-helper-scripts/.github/workflows/mirror.yml@<branch>`.
+After H1 step 2 the value ends with the pinned SHA or the ref the
+caller wrote. Read it the same way before the trust policy is changed.
+
+If the result differs: remove the unused `sub` format from
+`git-repo-mgmt/modules/repos/locals.tf:49-53`, see the note under
+[Findings in other reviews](#findings-in-other-reviews-that-name-this-repo).
+
+Cleanup:
+
+```bash
+git switch main
+git branch -D review-oidc
+git push origin --delete review-oidc
+```
+
+Result:
+
+### C3 Firewall
+
+For: M7 step 1. M1 and M6 name the firewall as the only control from
+outside, so their rating depends on this result.
+
+Run on: workstation with `hcloud`, then a machine outside the Hetzner
+project for the port tests.
 
 ```bash
 hcloud firewall list
 hcloud firewall describe <name>
-hcloud server describe lab.wombacher.dev
+hcloud firewall describe <name> -o json | jq '{rules, applied_to}'
 ```
 
-From a machine outside, expected: no answer on any of them.
+Expected: one firewall. `applied_to` names the server or a label
+selector that matches it. Inbound rules for TCP 22, 80, 443 and 6443
+and for ICMP, each with the sources `0.0.0.0/0` and `::/0`. No outbound
+rule.
+
+Write the rules into M7. Note if the firewall is applied by label or by
+server. Applied by server means a new VM starts without a filter.
+
+From outside, IPv4 and IPv6:
 
 ```bash
-nc -vz -w 3 lab.wombacher.dev 10250
-nc -vz -w 3 lab.wombacher.dev 30000
-nmap -sU -p 8472 lab.wombacher.dev
+for port in 22 80 443 6443
+do
+  nc -4 -vz -w 3 lab.wombacher.dev "$port"
+  nc -6 -vz -w 3 lab.wombacher.dev "$port"
+done
+for port in 10250 30000 32767 15021
+do
+  nc -4 -vz -w 3 lab.wombacher.dev "$port"
+  nc -6 -vz -w 3 lab.wombacher.dev "$port"
+done
+sudo nmap -sU -p 8472 lab.wombacher.dev
+sudo nmap -6 -sU -p 8472 lab.wombacher.dev
 ```
 
-C4, node state, for L1, M4 and M7. On the node.
+Expected: the first loop connects on all four ports for both families.
+The second loop times out on all. `nmap` reports `open|filtered` for
+UDP 8472. That is the normal answer for a dropped UDP packet, a `closed`
+would mean the packet reached the node.
+
+If the result differs: an open port in the second loop, or `closed` for
+8472, means the firewall does not cover it. M7 then rises to High. An
+IPv6 port that is open while the IPv4 port is closed means the `::/0`
+side of the rules is wrong.
+
+Result:
+
+### C4 Node state
+
+For: L1, M4, M7. Run on: the node, as `wombelix`.
+
+```bash
+ssh wombelix@lab.wombacher.dev
+```
+
+Listening sockets. Expected: `22`, `6443`, `10250` and the k3s internal
+ports on `127.0.0.1`. Note every socket that listens on `*` or `[::]`.
+A line with UDP `8472` answers the open point of M7.
 
 ```bash
 sudo ss -lntup
+```
+
+sshd. Expected: only `10-hardening.conf`, or also a
+`50-cloud-init.conf`. Expected values: `passwordauthentication no`,
+`permitrootlogin no`, `kbdinteractiveauthentication no`,
+`x11forwarding yes`, `maxauthtries 6`, no `allowusers` line.
+
+```bash
 ls -l /etc/ssh/sshd_config.d/
 sudo sshd -T | grep -Ei 'passwordauth|permitroot|kbdinteractive|x11forwarding|allowusers|maxauthtries'
-getent passwd | awk -F: '$3 >= 1000 {print $1}'
-sudo ls -l /root/.ssh/authorized_keys /etc/sudoers.d/
 ```
 
-C5, test of M3. The SSO admin role may assume the pipeline role.
-Expected today: the value is returned. Expected after the fix: access
-denied.
+Accounts and keys. Expected: the accounts `wombelix` and `k8s-mgmt`,
+one sudoers file for each, one key line per account, one key line for
+root.
 
 ```bash
-aws sts assume-role \
+getent passwd | awk -F: '$3 >= 1000 && $3 < 65000 {print $1}'
+sudo ls -l /etc/sudoers.d/
+sudo wc -l /root/.ssh/authorized_keys /home/*/.ssh/authorized_keys
+```
+
+Leftovers of the install, for M8. Expected: both scripts and `helm`
+exist. Note the helm version.
+
+```bash
+ls -l /usr/local/bin/
+/usr/local/bin/helm version --short
+```
+
+Sysctl defaults, for L8. Expected: `1`, `2`, `0`, `0`.
+
+```bash
+sysctl kernel.dmesg_restrict kernel.unprivileged_bpf_disabled \
+  kernel.kptr_restrict kernel.yama.ptrace_scope
+```
+
+If the result differs: an account or a sudoers file that is not in
+`admin_users` confirms M4 on the live node. `passwordauthentication
+yes` means another file wins over `10-hardening.conf`, then L1 rises to
+High.
+
+Result:
+
+### C5 The pipeline role reads an age key
+
+For: M3. It proves the finding today and tests the fix later.
+
+Run on: workstation, `aws` with the SSO admin session. The command
+prints the name of the parameter only, never its value.
+
+```bash
+CREDS="$(aws sts assume-role \
   --role-arn arn:aws:iam::992382418145:role/GitHubOIDC-k8s-mgmt-ResourceAccess \
-  --role-session-name review-m3
-```
-
-```bash
-# with the credentials from the first command
+  --role-session-name review-m3 \
+  --query Credentials --output json)"
+export AWS_ACCESS_KEY_ID="$(echo "$CREDS" | jq -r .AccessKeyId)"
+export AWS_SECRET_ACCESS_KEY="$(echo "$CREDS" | jq -r .SecretAccessKey)"
+export AWS_SESSION_TOKEN="$(echo "$CREDS" | jq -r .SessionToken)"
+aws sts get-caller-identity --query Arn
 aws ssm get-parameter --region eu-central-1 --with-decryption \
   --name /projects/k8s-mgmt/lab.wombacher.dev/age-private-key \
   --query Parameter.Name
+aws ssm get-parameter --region eu-central-1 --with-decryption \
+  --name /projects/k8s-mgmt/ssh-private-key-openssh \
+  --query Parameter.Name
 ```
 
-C6, parameters of the repo, for M3 and M4. Expected: the SSH key pair
-and one age key pair per cluster, nothing else. Note the dates of the
-last change.
+Expected today: the ARN ends with
+`assumed-role/GitHubOIDC-k8s-mgmt-ResourceAccess/review-m3`. Both reads
+return the name.
+
+Expected after the fix: the same two reads still work for the old
+paths until M3 step 3 deletes them. A read of the new path of the age
+key, for example `/clusters/lab.wombacher.dev/age-private-key`, ends
+with `AccessDeniedException`.
+
+If the result differs: access denied today on the age key means the
+role has no `kms:Decrypt` for it. M3 then drops to Low, the path is
+still wrong.
+
+Cleanup:
 
 ```bash
-aws ssm get-parameters-by-path --region eu-central-1 --recursive \
-  --path /projects/k8s-mgmt/ \
-  --query 'Parameters[].[Name,Type,LastModifiedDate]' --output table
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN CREDS
 ```
 
-C7, test of M1. Create a namespace `review-m1` first. Expected today:
-both objects are accepted. Expected after the fix: the HTTPRoute is
-refused by the policy, the GRPCRoute is created and its status shows
-that the listener does not accept the kind. Delete the namespace
-afterwards.
+Result:
+
+### C6 Parameters of the repo
+
+For: M3 and M4. Run on: workstation, `aws` with the SSO admin session.
+The command prints no values.
+
+```bash
+for region in eu-central-1 eu-west-1
+do
+  aws ssm get-parameters-by-path --region "$region" --recursive \
+    --path /projects/k8s-mgmt/ \
+    --query 'Parameters[].[Name,Type,Version,LastModifiedDate]' \
+    --output table
+done
+```
+
+Expected: the SSH key parameters that `git-repo-mgmt` creates, and
+`age-private-key` (SecureString) and `age-public-key` (String) per
+cluster. The same list in both regions.
+
+Note the date of the SSH private key. It is the age of the pipeline
+key, for M4. Note every parameter that is not expected. The repo
+review asks to search for readers of `ssh-private-key-pem` and
+`ssh-key-fingerprint-md5`.
+
+Result:
+
+### C7 Test of the Gateway policy
+
+For: M1. Run on: cluster. It creates one empty namespace and nothing
+else, both objects are sent as dry run.
+
+Save as `review-m1.yaml`:
 
 ```yaml
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: review-m1
+  name: review-label
   namespace: review-m1
   labels:
     acme.cert-manager.io/http01-solver: "true"
@@ -1571,9 +1866,9 @@ spec:
           port: 80
 ---
 apiVersion: gateway.networking.k8s.io/v1
-kind: GRPCRoute
+kind: HTTPRoute
 metadata:
-  name: review-m1
+  name: review-plain
   namespace: review-m1
 spec:
   parentRefs:
@@ -1583,77 +1878,451 @@ spec:
     - backendRefs:
         - name: none
           port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: GRPCRoute
+metadata:
+  name: review-grpc
+  namespace: review-m1
+spec:
+  parentRefs:
+    - name: ingress
+      namespace: istio-ingress
+  rules:
+    - backendRefs:
+        - name: none
+          port: 80
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: ListenerSet
+metadata:
+  name: review-port
+  namespace: review-m1
+spec:
+  parentRef:
+    name: ingress
+    namespace: istio-ingress
+  listeners:
+    - name: any-host-any-port
+      port: 8443
+      protocol: HTTPS
+      tls:
+        certificateRefs:
+          - name: none
 ```
 
 ```bash
+kubectl create namespace review-m1
 kubectl apply --dry-run=server -f review-m1.yaml
+kubectl delete namespace review-m1
 ```
 
-C8, name of the cert-manager ServiceAccount, for M1 step 2. Expected:
-`cert-manager`.
+Expected today:
+
+| Object | Result |
+| --- | --- |
+| `review-label` | created (server dry run) |
+| `review-plain` | refused with "Only cert-manager challenge routes may attach" |
+| `review-grpc` | created (server dry run) |
+| `review-port` | created (server dry run) |
+
+Expected after the fix: `review-label` and `review-port` are refused by
+the policy. `review-grpc` is still created, the policy does not match
+it. The listener then rejects it. To see that, apply it without dry run
+and read its status. Expected: the condition `Accepted` is `False` with
+the reason `NotAllowedByListeners`.
+
+```bash
+kubectl create namespace review-m1
+kubectl apply -f review-m1.yaml
+kubectl -n review-m1 get grpcroute review-grpc \
+  -o jsonpath='{.status.parents[*].conditions}' | jq .
+kubectl delete namespace review-m1
+```
+
+If the result differs: `review-plain` created today means the policy or
+its binding is not active. Check with
+`kubectl get validatingadmissionpolicy,validatingadmissionpolicybinding`.
+An error about an unknown kind for GRPCRoute or ListenerSet means the
+CRD is not installed, then that way is closed on this cluster.
+
+Result:
+
+### C8 Name of the cert-manager ServiceAccount
+
+For: M1 step 2. Run on: cluster.
 
 ```bash
 kubectl -n cert-manager get deployment cert-manager \
   -o jsonpath='{.spec.template.spec.serviceAccountName}'
 ```
 
-C9, test of M2. Run an exec, then search the log on the node. Expected
-today: no line. Expected after the fix: one line with the verb `get`.
+Expected: `cert-manager`. The user name for the policy is then
+`system:serviceaccount:cert-manager:cert-manager`.
+
+If the result differs: use the name that is printed in the expression
+of M1 step 2.
+
+Result:
+
+### C9 Exec and Secret reads in the audit log
+
+For: M2. Run on: cluster for the two calls, node for the log.
 
 ```bash
+date -u +%Y-%m-%dT%H:%M
 kubectl -n kube-system exec deploy/coredns -- /coredns -version
-sudo grep -c '"subresource":"exec"' /var/log/k3s-audit/audit.log
+kubectl -n flux-system get secret sops-age -o name
 ```
 
-C10, metadata service from a pod, for L4. Expected today: an answer on
-the first URL. The second URL shows if user data is served. The path
-comes from the cloud-init data source and is not in the Hetzner docs.
-The pod must meet Pod Security `restricted`, so start it from a small
-manifest with the settings the README lists, with an image that has
-`curl`.
+On the node, with the minute that `date` printed:
 
 ```bash
-curl -s -m 3 http://169.254.169.254/hetzner/v1/metadata
-curl -s -m 3 http://169.254.169.254/hetzner/v1/userdata
+sudo grep '<minute>' /var/log/k3s-audit/audit.log \
+  | grep -c '"subresource":"exec"'
+sudo grep '<minute>' /var/log/k3s-audit/audit.log \
+  | grep '"resource":"secrets"' | grep -c '"name":"sops-age"'
+sudo du -sh /var/log/k3s-audit/
 ```
 
-C11, chart signatures, for M5. Replace the tags with the versions that
-run. Expected: Kyverno verifies. Flux Operator and Istio are unknown.
+Expected today: `0` and `0`.
+
+Expected after the fix: at least `1` for each. The exec line has
+`"verb":"get"`. Compare the size of the folder one week after the fix
+with the value of today.
+
+If the result differs: a count above `0` today for exec means the
+client used SPDY and the verb `create`. Check with
+`kubectl version --client`. The finding stays, clients newer than 1.31
+use WebSockets.
+
+Result:
+
+### C10 Metadata service from a pod
+
+For: L4. Run on: cluster. It creates one namespace with one pod. The
+image tag `latest` is fine for a test that is deleted at once.
+
+Save as `review-l4.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: review-l4
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: curl
+  namespace: review-l4
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl
+      image: docker.io/curlimages/curl:latest
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+```
+
+```bash
+kubectl apply -f review-l4.yaml
+kubectl -n review-l4 wait --for=condition=Ready pod/curl --timeout=120s
+kubectl -n review-l4 exec curl -- curl -s -m 3 -o /dev/null \
+  -w '%{http_code}\n' http://169.254.169.254/hetzner/v1/metadata
+kubectl -n review-l4 exec curl -- curl -s -m 3 \
+  http://169.254.169.254/hetzner/v1/metadata/hostname
+kubectl -n review-l4 exec curl -- curl -s -m 3 -o /dev/null \
+  -w '%{http_code}\n' http://169.254.169.254/hetzner/v1/userdata
+kubectl delete -f review-l4.yaml
+```
+
+The last path comes from the cloud-init data source, the Hetzner docs
+do not list it. The command prints the status code only, in case user
+data holds a secret.
+
+Expected today: unknown. `200` and the host name mean every pod reaches
+the service. `200` on the last call means user data is served to pods.
+
+Expected after the fix of L4: `000` for all three, the calls time out.
+
+If the result differs: `000` today means pods do not reach the service,
+then L4 has no metadata point and the egress policy is not needed for
+it. `200` on user data: read it once on the node with the same URL and
+check that it holds no secret.
+
+Result:
+
+### C11 Chart signatures
+
+For: M5 step 2. Run on: workstation, `cosign`. Take the tags from C15.
 
 ```bash
 COSIGN_REPOSITORY=ghcr.io/kyverno/signatures cosign verify \
   ghcr.io/kyverno/charts/kyverno:<tag> \
   --certificate-identity-regexp='https://github.com/kyverno/kyverno/.github/workflows/helm-release.yaml@refs/tags/*' \
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com
+cosign verify ghcr.io/kyverno/charts/kyverno:<tag> \
+  --certificate-identity-regexp='https://github.com/kyverno/kyverno/.github/workflows/helm-release.yaml@refs/tags/*' \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com
 cosign tree ghcr.io/controlplaneio-fluxcd/charts/flux-operator:<tag>
+cosign tree quay.io/jetstack/charts/cert-manager:<tag>
 cosign tree ghcr.io/istio/release/charts/istiod:<tag>
 ```
 
-C12, NodePort and NetworkPolicy, for M6. Create a test namespace with a
-small web pod and a NodePort Service. Call the port from a pod in
-another namespace through the node address. Expected: unknown. If the
-call works, the generated NetworkPolicy does not cover NodePorts.
-Delete the namespace afterwards.
+Expected: the first command verifies. The second one shows if the
+signature is also next to the chart. Flux reads it there. The three
+`tree` commands list signatures if there are any.
 
-C13, webhook failure policies, for ADR-0025. Expected: the Kyverno
-webhook for Namespaces has `Ignore`.
+How to read the result:
+
+| Result | Step for M5 |
+| --- | --- |
+| second Kyverno command verifies | add `spec.verify` as in the draft of M5 |
+| only the first verifies | Flux cannot use it, note it in M5 and leave Kyverno without `verify` |
+| Flux Operator has a signature | read the identity with `cosign verify` and the issuer `https://token.actions.githubusercontent.com`, then add `spec.verify` |
+| cert-manager has a signature | it is made with a key, add `verify.secretRef` with the public key from <https://cert-manager.io/docs/installation/code-signing/> |
+| Istio has none | no step, note it in M5 |
+
+Test every `spec.verify` on the cluster before the merge. A wrong
+identity stops the upgrades of that chart. The OCIRepository then shows
+`READY False` with a verification error.
+
+Result:
+
+### C12 NodePort and NetworkPolicy
+
+For: M6. It answers if the generated NetworkPolicy also blocks traffic
+that enters through a NodePort. Run on: cluster. It creates two
+namespaces.
+
+Save as `review-m6.yaml`:
+
+```yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: review-m6-server
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: review-m6-client
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: web
+  namespace: review-m6-server
+  labels:
+    app: web
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 101
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: web
+      image: docker.io/nginxinc/nginx-unprivileged:latest
+      ports:
+        - containerPort: 8080
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: review-m6-server
+spec:
+  type: NodePort
+  selector:
+    app: web
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: curl
+  namespace: review-m6-client
+spec:
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 100
+    runAsGroup: 101
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: curl
+      image: docker.io/curlimages/curl:latest
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+```
+
+```bash
+kubectl apply -f review-m6.yaml
+kubectl -n review-m6-server wait --for=condition=Ready pod/web --timeout=120s
+kubectl -n review-m6-client wait --for=condition=Ready pod/curl --timeout=120s
+kubectl -n review-m6-server get networkpolicy
+POD_IP="$(kubectl -n review-m6-server get pod web -o jsonpath='{.status.podIP}')"
+NODE_IP="$(kubectl get node -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')"
+echo "pod $POD_IP node $NODE_IP"
+kubectl -n review-m6-client exec curl -- curl -s -m 3 -o /dev/null \
+  -w 'pod address: %{http_code}\n' "http://$POD_IP:8080"
+kubectl -n review-m6-client exec curl -- curl -s -m 3 -o /dev/null \
+  -w 'cluster address: %{http_code}\n' "http://web.review-m6-server:8080"
+kubectl -n review-m6-client exec curl -- curl -s -m 3 -o /dev/null \
+  -w 'node port: %{http_code}\n' "http://$NODE_IP:30080"
+```
+
+From a machine outside, while the objects exist:
+
+```bash
+curl -s -m 3 -o /dev/null -w 'outside: %{http_code}\n' http://lab.wombacher.dev:30080
+```
+
+```bash
+kubectl delete -f review-m6.yaml
+```
+
+Expected: the `get networkpolicy` line shows `namespace-ingress`,
+created by Kyverno. `pod address` and `cluster address` print `000`,
+the policy blocks another namespace. `outside` prints `000`, the
+firewall of M7 blocks the port. `node port` is unknown.
+
+How to read the result:
+
+| `node port` | `outside` | Meaning |
+| --- | --- | --- |
+| `200` | `000` | The policy does not cover NodePorts. The firewall is the only control. M6 stays Medium. |
+| `000` | `000` | The policy also covers NodePorts. M6 drops to Low, the admission policy is still useful for LoadBalancer and `externalIPs`. |
+| any | `200` | The port is open to the internet. M6 and M7 rise to High. |
+
+If `pod address` prints `200`, the generated policy does not work at
+all. Check the Kyverno pods and the GeneratingPolicy first.
+
+After the fix of M6: `kubectl apply -f review-m6.yaml` refuses the
+Service with "Only the ingress gateway may use NodePort or
+LoadBalancer".
+
+Result:
+
+### C13 Webhook failure policies
+
+For: the row of ADR-0025 in
+[Accepted risks from ADRs](#accepted-risks-from-adrs). Run on: cluster.
 
 ```bash
 kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations \
   -o custom-columns='NAME:.metadata.name,POLICY:.webhooks[*].failurePolicy'
+kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations \
+  -o json | jq -r '.items[] | .metadata.name as $n | .webhooks[]
+    | select(any(.rules[]?.resources[]?; . == "namespaces" or . == "*"))
+    | "\($n) \(.name) \(.failurePolicy)"'
 ```
 
-C14, Renovate commits, for H2. Open one merged Renovate pull request on
-GitHub. Note if the commit has the "Verified" mark and who merged it,
-Renovate or GitHub auto-merge.
+Expected: the second command lists the webhooks that see a Namespace.
+ADR-0025 states that the webhook of the GeneratingPolicy never blocks,
+so its line shows `Ignore`. `pod-identity-webhook` shows `Ignore` in
+the first list.
 
-C15, Flux state, for M5 and M10. Expected: all `READY True`. Note the
-chart versions that run.
+If the result differs: a Kyverno webhook for namespaces with `Fail`
+means no namespace can be created while Kyverno is down. That is a new
+Low finding and a wrong sentence in ADR-0025.
+
+Result:
+
+### C14 Renovate commits
+
+For: H2. It answers who merges Renovate pull requests and if the
+commits are signed.
+
+Partly done on 2026-12-19, from the local clone at `c40c212`:
+
+* All 24 commits of `renovate[bot]` on `main` have the committer
+  `GitHub <noreply@github.com>` and a PGP signature. They were created
+  by GitHub, as squash merge.
+* 126 of 128 commits of the owner have no signature. The two signed
+  ones have GitHub as committer.
+
+Meaning for H2: a ruleset with "signed commits" (H2 step 1) refuses a
+push of the owner until commit signing is set up on the workstation.
+Commit verification in Flux (H2 step 5) would have to trust the PGP key
+GitHub uses for web commits, or every Renovate merge stops the sync.
+
+The commands for the local part:
+
+```bash
+git log --format='%h|%an|%cn' | head -20
+git cat-file -p <commit> | grep -c '^gpgsig'
+```
+
+Still open, with `gh`: who merged, Renovate or the auto-merge of
+GitHub.
+
+```bash
+gh pr list --repo wombelix/k8s-mgmt --state merged --limit 5 \
+  --json number,title,mergedBy,mergedAt
+gh api repos/wombelix/k8s-mgmt/commits/7de9203 \
+  --jq '.commit.verification | {verified, reason}'
+```
+
+Expected: `mergedBy` is `renovate[bot]` if Renovate merged itself. It
+is the owner or empty if GitHub auto-merge did it. `verified: true`
+with the reason `valid`.
+
+If `mergedBy` shows GitHub auto-merge and C1 shows no required check,
+the warning of the Renovate docs applies in full: a pull request can
+merge before its check ended.
+
+Result:
+
+### C15 Flux state and versions
+
+For: M5 and M10, and for the tags in C11. Run on: cluster.
 
 ```bash
 kubectl -n flux-system get fluxinstance,kustomization
-kubectl get helmrelease,ocirepository -A
+kubectl get helmrelease -A
+kubectl get ocirepository -A \
+  -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,REVISION:.status.artifact.revision'
+kubectl get node -o custom-columns='NAME:.metadata.name,K3S:.status.nodeInfo.kubeletVersion'
+kubectl -n flux-system get events --field-selector type=Warning --sort-by=.lastTimestamp | tail -20
 ```
+
+Expected: all objects show `READY True`. Note the chart versions and
+the k3s version. The last command shows the failures that M10 wants
+reported.
+
+For M5: note if the Istio charts all show the same version. Different
+versions at the same time confirm that the four charts upgrade on
+their own.
+
+If the result differs: an object with `READY False` is a failure that
+nobody was told about, which is M10 on the live cluster.
+
+Result:
 
 ## Suggested order of work
 
