@@ -212,6 +212,7 @@ No decision was taken on these. Each row has a recommendation.
 | --- | --- |
 | H1, role per workflow | Two roles: one for the mirror workflow with the deploy key only, one for the Ansible workflow bound to its workflow file. |
 | H2, approval for the root run | GitHub environment with a required reviewer for the `configure` job. |
+| H2, signed commits | The owner leans towards signing in future, not decided on 2026-12-20. Needs its own discussion and plan: signature type (SSH or PGP), where the private part is kept, setup per machine, and if Flux should verify commits (H2 step 5). Until then the ruleset of H2 step 1 goes without that rule. |
 | H2, automerge | No automerge for updates that run as root or with cluster-admin. A release age of some days for the rest. |
 | H3, trust model for app repos | Flux lockdown with one service account per app namespace. |
 | M5, version ranges | Ranges per minor for Istio and Flux Operator, Renovate proposes the next minor. Needs a new ADR. |
@@ -383,9 +384,16 @@ New facts from this review:
 Fix plan:
 
 1. Run open check C1. Then repo H3 for this repo: a ruleset on `main`
-   in `git-repo-mgmt` with no force push, no deletion, signed commits
-   and the required status check `pre-commit`. Keep the bypass list
-   empty.
+   in `git-repo-mgmt` with no force push, no deletion and the required
+   status check `pre-commit`. Keep the bypass list empty.
+
+   The rule "signed commits" is a separate decision, see
+   [Open decisions](#open-decisions). Precondition for it: commit
+   signing is set up on every machine that pushes to `main`. Open check
+   C14 found 126 of 128 commits of the owner on `main` without a
+   signature. With the rule active, such a push is refused. The
+   Renovate commits are signed by GitHub and pass. Add the rule to the
+   ruleset only after the decision and the setup.
 2. H1, pin every ref.
 3. Change `renovate.json5`. Draft:
 
