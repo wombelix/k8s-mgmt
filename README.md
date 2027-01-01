@@ -376,8 +376,10 @@ The node itself runs in UTC.
   Ansible collections, the system-upgrade-controller release and
   amazon-eks-pod-identity-webhook.
   Minor and patch updates merge on their own once the pre-commit check
-  passes. Major updates wait for review. Open items are listed in the
-  Dependency Dashboard issue.
+  passes. Major updates and updates in `ansible.yml` or
+  `collections/requirements.yml` wait for review, a merge of those two
+  runs the playbook. Open items are listed in the Dependency Dashboard
+  issue.
 
 ### Kubernetes API
 
