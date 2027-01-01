@@ -48,6 +48,7 @@ see
 - [ADR-0026: App ingress with ListenerSets](0026-app-ingress-with-listenersets.md)
 - [ADR-0027: Shared Istio ingress Gateway in place of Traefik](0027-shared-istio-ingress-gateway-in-place-of-traefik.md)
 - [ADR-0028: Shared infrastructure in two ordered groups](0028-shared-infrastructure-in-two-ordered-groups.md)
+- [ADR-0029: Review for updates that run the site playbook](0029-review-for-updates-that-run-the-site-playbook.md)
 
 ## When to write an ADR
 

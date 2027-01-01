@@ -32,8 +32,9 @@ The hosted Mend Renovate App keeps the pinned dependencies current.
 - Renovate updates GitHub Actions, pre-commit hooks, Ansible collections
   and, through a custom regex manager, the system-upgrade-controller
   release URLs.
-- Minor, patch and digest updates merge automatically. Major updates
-  wait for review.
+- Minor, patch and digest updates merge automatically, except those in
+  [ADR-0029](0029-review-for-updates-that-run-the-site-playbook.md).
+  Major updates wait for review.
 - A pre-commit check runs on every pull request, on the changed files
   only. It uses a shared composite action.
 - Ansible collections are installed from Ansible Galaxy, not from git.
@@ -61,4 +62,5 @@ The hosted Mend Renovate App keeps the pinned dependencies current.
 ## Related
 
 - Amends: [ADR-0005](0005-local-ansible-collections.md)
+- Amended by: [ADR-0029](0029-review-for-updates-that-run-the-site-playbook.md)
 - Depends on: [ADR-0018](0018-system-upgrade-controller-by-release-url.md)
